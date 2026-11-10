@@ -251,15 +251,51 @@ function renderResults(){
  $("#clear").addEventListener("click",function(){if(!confirm("مسح كل النسب؟"))return;S.res={};S.prev={};S.domOv={};S.overallOv="";S.plan=[];save();renderAll()});
 }
 /* قراءة PDF بنص (ملف «طباعة») */
-function readPdf(file){var m=$("#pmsg");m.className="msg";m.textContent="جارٍ قراءة التقرير…";
+function readPdf(file){var m=$("#pmsg"),PDF;m.className="msg";m.textContent="جارٍ قراءة التقرير…";
  if(!window.pdfjsLib){m.className="msg err";m.textContent="تعذّر تحميل قارئ PDF — تأكد من الاتصال بالإنترنت، أو الصق النص يدوياً.";return}
  pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
- file.arrayBuffer().then(function(buf){return pdfjsLib.getDocument({data:buf}).promise}).then(function(pdf){var ps=[];for(var i=1;i<=pdf.numPages;i++)ps.push(pdf.getPage(i).then(function(p){return p.getTextContent().then(function(tc){
+ file.arrayBuffer().then(function(buf){return pdfjsLib.getDocument({data:buf}).promise}).then(function(pdf){PDF=pdf;var ps=[];for(var i=1;i<=pdf.numPages;i++)ps.push(pdf.getPage(i).then(function(p){return p.getTextContent().then(function(tc){
    var rows={};tc.items.forEach(function(it){var y=Math.round(it.transform[5]/3);(rows[y]=rows[y]||[]).push({x:it.transform[4],s:it.str})});
    return Object.keys(rows).sort(function(a,b){return b-a}).map(function(y){return rows[y].sort(function(a,b){return b.x-a.x}).map(function(o){return o.s}).join(" ")}).join("\n")})}));
-   return Promise.all(ps)}).then(function(pages){var r=parseText(pages.join("\n"));
-   if(!Object.keys(r.res).length){m.className="msg err";m.textContent="لم نجد نصاً قابلاً للقراءة — غالباً الملف من زر «التحميل» (صور). استخدم زر «طباعة» في المنصة واحفظ PDF، أو أدخل النسب يدوياً.";return}
-   applyParsed(r)}).catch(function(e){m.className="msg err";m.textContent="تعذّرت قراءة الملف: "+e.message});}
+   return Promise.all(ps)}).then(function(pages){var txt=pages.join("\n"),r=parseText(txt);
+   if(Object.keys(r.res).length)return applyParsed(r);
+   if(txt.replace(/\s/g,"").length>300){m.className="msg err";m.textContent="لم نجد رموز المؤشرات ونسبها في الملف — تأكد أنه تقرير التقويم من منصة تميز، أو أدخل النسب يدوياً.";return}
+   /* الملف صور (زر «التحميل» أو مسح ضوئي): نقرأه بالتعرّف الضوئي داخل المتصفح */
+   return ocrPdf(PDF,m)}).catch(function(e){m.className="msg err";m.textContent="تعذّرت قراءة الملف: "+e.message});}
+/* التعرّف الضوئي (2026-11-10): تقرير تميز المصوّر = بطاقة لكل مؤشر، مربع ملوّن يسار فيه النسبة، ونص المؤشر بالوسط.
+   نلقط المربعات الملونة، نقرأ النسبة بالإنجليزي (أرقام فقط)، ونطابق نص المؤشر بالعربي مع قائمة المؤشرات بالترتيب
+   (الرموز في التقرير الجديد تختلف عن رموزنا للمدارس الحكومية، فالمطابقة بالنص لا بالرمز). */
+function loadJs(src){return new Promise(function(ok,no){var s=document.createElement("script");s.src=src;s.onload=ok;s.onerror=function(){no(new Error("تعذّر تحميل أداة قراءة الصور — تأكد من الاتصال بالإنترنت"))};document.head.appendChild(s)})}
+function ocrPdf(pdf,m){var N=pdf.numPages,cards=[],WA,WE;m.className="msg";m.textContent="الملف صور — جارٍ تجهيز القراءة الضوئية…";
+ return (window.Tesseract?Promise.resolve():loadJs("https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js")).then(function(){
+  return Promise.all([Tesseract.createWorker("ara"),Tesseract.createWorker("eng")])}).then(function(ws){WA=ws[0];WE=ws[1];
+  return WE.setParameters({tessedit_char_whitelist:"0123456789.%",tessedit_pageseg_mode:"7"})}).then(function(){var ch=Promise.resolve();
+  for(var i=1;i<=N;i++)(function(i){ch=ch.then(function(){m.textContent="جارٍ قراءة صفحات التقرير المصوّرة… "+AN(i)+" من "+AN(N);return ocrPage(pdf,i,WA,WE).then(function(c){cards=cards.concat(c)})})})(i);
+  return ch}).then(function(){WA.terminate();WE.terminate();var r=matchCards(cards);
+  if(!Object.keys(r.res).length){m.className="msg err";m.textContent="تعذّرت قراءة النسب من صور التقرير. استخدم زر «طباعة» في المنصة واحفظ PDF، أو أدخل النسب يدوياً.";return}
+  applyParsed(r)})}
+function ocrPage(pdf,i,WA,WE){return pdf.getPage(i).then(function(p){var v=p.getViewport({scale:1650/p.getViewport({scale:1}).width}),cv=document.createElement("canvas");cv.width=Math.round(v.width);cv.height=Math.round(v.height);var cx=cv.getContext("2d",{willReadFrequently:true});
+ return p.render({canvasContext:cx,viewport:v}).promise.then(function(){var W=cv.width,H=cv.height,d=cx.getImageData(0,0,W,H).data;
+  function px(x,y){var k=(y*W+x)*4;return [d[k],d[k+1],d[k+2]]}
+  function sat(x,y){var c=px(x,y),mx=Math.max(c[0],c[1],c[2]),mn=Math.min(c[0],c[1],c[2]);return mx-mn>70&&mx>100}
+  var xa=Math.round(W*.066),xb=Math.round(W*.17),xc=Math.round(W*.21),boxes=[],run=-1;
+  for(var y=0;y<=H;y++){var s=y<H&&sat(xa,y)&&sat(xb,y)&&!sat(xc,y);if(s&&run<0)run=y;if(!s&&run>=0){if(y-run>H*.03)boxes.push([run,y]);run=-1}}
+  function crop(x0,y0,x1,y1,inv,k){var c=document.createElement("canvas");c.width=Math.round((x1-x0)*k)+40;c.height=Math.round((y1-y0)*k)+40;var g=c.getContext("2d");g.fillStyle=inv?"#000":"#fff";g.fillRect(0,0,c.width,c.height);g.drawImage(cv,x0,y0,x1-x0,y1-y0,20,20,c.width-40,c.height-40);
+   if(inv){var im=g.getImageData(0,0,c.width,c.height),q=im.data;for(var j=0;j<q.length;j+=4){var L=(q[j]+q[j+1]+q[j+2])/3;q[j]=q[j+1]=q[j+2]=L>190?0:255}g.putImageData(im,0,0)}return c}
+  var out=[],ch=Promise.resolve();
+  boxes.forEach(function(b){ch=ch.then(function(){var h=b[1]-b[0],c=px(xa,(b[0]+b[1])>>1),rank=c[1]>c[0]&&c[1]>c[2]?4:c[2]>c[0]?3:c[1]/c[0]>.35?2:1,o={rank:rank};
+    return WE.recognize(crop(Math.round(W*.07),b[0]+Math.round(h*.08),Math.round(W*.175),b[0]+Math.round(h*.56),true,2)).then(function(r){o.raw=r.data.text;o.v=pctFix(r.data.text,rank);
+     return WA.recognize(crop(Math.round(W*.185),b[0],Math.round(W*.815),b[1],false,1))}).then(function(r){o.t=r.data.text;out.push(o)})})});
+  return ch.then(function(){return out})})})}
+/* النسبة لازم توافق لون المربع: أخضر ≥٩٠، أزرق ٧٥–٩٠، برتقالي ٥٠–٧٥، أحمر <٥٠ */
+function pctFix(t,rank){var lo=[0,0,50,75,90][rank],hi=[0,50,75,90,100.001][rank],s=String(t).replace(/[^\d.]/g,""),c=[];
+ var mm=String(t).match(/\d{1,3}(?:\.\d{1,4})?/);if(mm)c.push(+mm[0]);
+ if(s){c.push(+s);if(s.indexOf(".")<0)for(var k=1;k<=3&&k<s.length;k++)c.push(+(s.slice(0,k)+"."+s.slice(k)))}
+ for(var j=0;j<c.length;j++)if(!isNaN(c[j])&&c[j]>=lo&&c[j]<hi)return c[j];return null}
+function matchCards(cards){var res={},p=0,L=IND;cards.forEach(function(c){var best=-1,bs=0;
+  for(var j=p;j<Math.min(L.length,p+10);j++){var s=sim(c.t,L[j].text)-(j-p)*.01;if(s>bs){bs=s;best=j}}
+  if(best>=0&&bs>=.3){if(c.v!=null&&res[L[best].code]==null)res[L[best].code]=c.v;p=best+1}});
+ return {res:res,dom:{},overall:null}}
 /* المحلّل: يطابق الرمز (أو معكوسه) + النسبة، ويرجّح بمطابقة نص المؤشر */
 function words(s){return String(s).replace(/[^؀-ۿ\s]/g," ").split(/\s+/).filter(function(w){return w.length>2})}
 function sim(a,b){var A=words(a),B=words(b);if(!A.length||!B.length)return 0;var n=0;A.forEach(function(w){if(B.indexOf(w)>=0)n++});return n/Math.min(A.length,B.length)}
@@ -269,6 +305,8 @@ function parseText(txt){var res={},dom={},overall=null,lines=String(txt).replace
   var codes=L.match(/\b\d{1,2}\s*-\s*\d{1,2}\s*-\s*\d{1,2}\s*-\s*\d{1,2}\b/g);var ps=ctx.match(/(\d{1,3}(?:\.\d{1,2})?)\s*[%٪]/g);
   if(codes&&ps){codes.forEach(function(c){c=c.replace(/\s/g,"");var rev=c.split("-").reverse().join("-");var cand=[c,rev].filter(function(x){return byCode[x]});if(!cand.length)return;
     var pick=cand.length===1?cand[0]:(sim(ctx,byCode[cand[0]].text)>=sim(ctx,byCode[cand[1]].text)?cand[0]:cand[1]);
+    /* تقرير ٢٠٢٦ يعيد ترقيم بعض المؤشرات (مثل ١-٤-١-١ = الرخصة المهنية للحكومي): نعتمد النص لو كان أوضح من الرمز */
+    var bsv=sim(ctx,byCode[pick].text),bt=null;IND.forEach(function(i){if(i.code[0]===pick[0]){var s=sim(ctx,i.text);if(s>bsv+.2&&s>=.5){bsv=s;bt=i.code}}});if(bt)pick=bt;
     var v=parseFloat(ps[0]);if(!isNaN(v)&&v<=100&&res[pick]==null)res[pick]=v})}
   var mo=L.match(/الأداء العام[^\d]{0,30}(\d{1,3}(?:\.\d{1,2})?)\s*[%٪]/);if(mo&&overall==null)overall=+mo[1];
   D.domains.forEach(function(dm){if(L.indexOf(dm.name)>=0&&dom[dm.code]==null){var mm=L.match(/(\d{1,3}(?:\.\d{1,2})?)\s*[%٪]/);if(mm&&!codes)dom[dm.code]=+mm[1]}})});
